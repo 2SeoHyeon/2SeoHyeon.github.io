@@ -51,6 +51,11 @@ header,.edge{display:flex;align-items:center;justify-content:space-between;posit
 .brand small{display:block;font:normal .49em/1 var(--sans);letter-spacing:.18em;margin-top:5px}
 .tools,.keys{display:flex;align-items:center}
 .tools{gap:14px}
+.soundPrompt .tools button[data-act="sound"]{width:auto;gap:6px;white-space:nowrap}
+.soundPrompt .tools button[data-act="sound"]:before{content:attr(aria-label);font-size:13px}
+@media(max-width:340px){.soundPrompt .tools button[data-act="sound"]:before{display:none}}
+.enableMusic{margin:10px 0 0 auto;font-size:.9em;color:#f3b29f;text-decoration:underline;text-underline-offset:4px}
+.enableMusic[hidden]{display:none}
 .iconBtn{width:40px;height:40px;color:#e2e3d8bf}
 button:hover:not(:disabled),.tools button:focus-visible{color:#fff}
 .tools button:hover svg{filter:drop-shadow(0 0 5px #fff7)}
@@ -1015,6 +1020,139 @@ const gamePhone = (() => {
 
 if (typeof module !== 'undefined') module.exports = gamePhone
 
+// Temporary instrumental for the single-file build. Two close notes, a pause,
+// and an answer, as in the title cue in bgm.md. No downloads or JS timers.
+function tapeTheme(rate=22050){
+  const beat=60/66
+  const bars=[
+    [50,57,69,70,64], [50,53],          [46,53,65,64,60], [46,57],
+    [48,55,67,69,62], [48,52,60],       [45,52,64,65,62], [45,55],
+    [50,57,69,70,72], [50,53,69],       [46,53,65,69,64], [46,57],
+    [43,50,62,64,57], [43,58,65,64],    [45,52,64,65,61], [45,55]
+  ]
+  const track=new Float32Array(Math.round(bars.length*4*beat*rate))
+  const notes=new Map()
+  function voice(midi,soft){
+    const key=soft?-midi:midi
+    if(notes.has(key))return notes.get(key)
+    const signal=new Float32Array(rate*(soft?6:5))
+    const step=2*Math.PI*440*2**((midi-69)/12)/rate
+    // A sine recurrence keeps the first tap responsive on mobile CPUs.
+    function partial(ratio,weight,decay){
+      const angle=step*ratio,k=2*Math.cos(angle),fade=Math.exp(-decay/rate)
+      let prev=-Math.sin(angle),now=0
+      for(let i=0;i<signal.length;i++){
+        signal[i]+=now*weight
+        weight*=fade
+        const next=k*now-prev
+        prev=now
+        now=next
+      }
+    }
+    const decay=soft?.43:1.32
+    partial(1,1,decay)
+    partial(2.002,.29,decay)
+    partial(1.003,.18,decay)
+    if(!soft)partial(3.01,.27,decay+4)
+    const attack=(soft?.55:.009)*rate
+    for(let i=0;i<signal.length;i++){
+      signal[i]*=Math.min(1,i/attack,(signal.length-1-i)/(.3*rate))
+    }
+    notes.set(key,signal)
+    return signal
+  }
+  // Wrap each release over the downbeat so the browser can loop the buffer gaplessly.
+  function play(midi,when,volume,soft=false){
+    if(!midi)return
+    const note=voice(midi,soft),start=Math.round(when*beat*rate)
+    for(let i=0;i<note.length;i++)track[(start+i)%track.length]+=note[i]*volume
+  }
+  bars.forEach(([bass,fifth,a,b,c],index)=>{
+    const t=index*4
+    play(bass,t,.116,true)
+    play(fifth,t+.36,.093,true)
+    play(bass+12,t+.12,.065,true)
+    play(a,t,.246)
+    play(b,t+.56,.204)
+    play(c,t+2.85,.17)
+  })
+  return track
+}
+
+function createGameAudio(options,refresh,onError){
+  let context,music,effects,reported=false
+  function running(){
+    return !!(options().sound&&context?.state==='running')
+  }
+  function levels(){
+    if(!context)return
+    const settings=options(),audible=settings.sound&&!document.hidden
+    for(const [channel,value] of [[music,settings.music],[effects,settings.effects]]){
+      channel.gain.setTargetAtTime(audible?value/100:0,context.currentTime,.03)
+    }
+  }
+  function failed(){
+    refresh()
+    if(!reported)onError()
+    reported=true
+  }
+  function connect(){
+    const Context=window.AudioContext||window.webkitAudioContext
+    const ctx=new Context()
+    try{
+      const channel=()=>{
+        const gain=ctx.createGain()
+        gain.gain.value=0
+        gain.connect(ctx.destination)
+        return gain
+      }
+      music=channel()
+      effects=channel()
+      const rate=22050,pcm=tapeTheme(rate)
+      const buffer=ctx.createBuffer(1,pcm.length,rate)
+      buffer.getChannelData(0).set(pcm)
+      const source=ctx.createBufferSource()
+      source.buffer=buffer
+      source.loop=true
+      source.connect(music)
+      source.start()
+      context=ctx
+      ctx.onstatechange=()=>{
+        if(ctx!==context)return
+        if(running())reported=false
+        refresh()
+      }
+    }catch(error){
+      ctx.close?.()
+      throw error
+    }
+  }
+  function start(){
+    if(!options().sound||document.hidden)return
+    try{
+      if(!context||context.state==='closed')connect()
+      if(!running())context.resume().catch(failed)
+      levels()
+      refresh()
+    }catch{failed()}
+  }
+  function tick(strong=false){
+    if(!running()||!options().effects||document.hidden)return
+    const c=context,t=c.currentTime
+    const o=c.createOscillator(),g=c.createGain()
+    o.type='triangle';o.frequency.setValueAtTime(strong?630:860,t);o.frequency.exponentialRampToValueAtTime(94,t+.05)
+    g.gain.setValueAtTime(strong?.085:.028,t);g.gain.exponentialRampToValueAtTime(.0001,t+.06)
+    o.connect(g).connect(effects);o.start(t);o.stop(t+.065)
+  }
+  function visibility(){
+    if(context&&!document.hidden&&options().sound)start()
+    else levels()
+  }
+  return {start,levels,running,visibility,tick,time:()=>context?.currentTime||0}
+}
+
+if(typeof module!=='undefined')module.exports={tapeTheme,createGameAudio}
+
 // Shared by the standalone game, scene viewer and Node tests.
 function createEngine(model) {
   const { scenes, ends, meta, test, finish } = model
@@ -1841,7 +1979,7 @@ const copy=obj=>JSON.parse(JSON.stringify(obj))
 let data={options:{...defaults},slots:[null,null,null,null,null,null],auto:null,vault:{},gallery:{},runs:0,memory:[]}
 let pageStart=0,readDuration=0,stillTimer,pendingStill=null,progressMeter=null
 const collected=()=>presentation.stills.filter(item=>data.gallery[item.key])
-let persistent=true, state=null, sample='', autoPlay=false, returnToPause=false, autoTimer, toastTimer, confirmAction, typeFinish, musicCtx, ambient, effects, tab='', selected=0
+let persistent=true, state=null, sample='', autoPlay=false, returnToPause=false, autoTimer, toastTimer, confirmAction, typeFinish, tab='', selected=0
 const count=()=>Object.keys(data.vault).length
 const memories={
   lost:['오후 3시 40분','도진 씨가 무섭다고 한 건 실험 20분 전이었다. 다혜 씨는 전날 밤에 이미 문자 두 통을 보여 줬다.'],
@@ -1884,33 +2022,30 @@ function notify(s){
   clearTimeout(toastTimer)
   toastTimer=setTimeout(()=>q('#toast').classList.remove('show'),2200)
 }
+const audio=createGameAudio(opts,showSound,()=>notify('소리를 재생할 수 없어요. 스피커 버튼을 다시 눌러 주세요.'))
+const tick=audio.tick
 function sound(){
-  if(!opts().sound||!window.AudioContext)return
-  if(!musicCtx) {
-    const c=musicCtx=new AudioContext()
-    ambient=c.createGain();ambient.connect(c.destination)
-    effects=c.createGain();effects.connect(c.destination)
-    for(const [hz,vol,rate] of [[65.41,.046,.13],[98.15,.024,.08],[130.61,.013,.23],[196,.008,.04],[246.94,.003,.057]]){
-      const o=c.createOscillator(), gain=c.createGain(), lfo=c.createOscillator(), mod=c.createGain()
-      o.frequency.value=hz;lfo.frequency.value=rate;mod.gain.value=vol*.62;gain.gain.value=vol
-      lfo.connect(mod).connect(gain.gain);o.connect(gain).connect(ambient);o.start();lfo.start()
-    }
+  if(!audio.running())audio.start()
+}
+function speakerState(){
+  if(!opts().sound||(!opts().music&&!opts().effects))return ['소리 켜기','mute']
+  return audio.running()?['소리 끄기','audio']:['소리 재생','play']
+}
+function showSound(){
+  const [label,shape]=speakerState(),playing=audio.running()&&opts().music>0
+  document.body.classList.toggle('quiet',!playing)
+  document.body.classList.toggle('soundPrompt',shape!=='audio')
+  const speaker=q('[data-act="sound"]')
+  if(speaker&&speaker.title!==label){
+    speaker.title=label
+    speaker.setAttribute('aria-label',label)
+    speaker.innerHTML=icon(shape)
   }
-  if(musicCtx.state==='suspended')musicCtx.resume().catch(()=>{})
-  updateLevels()
-}
-function updateLevels(){
-  if(!musicCtx)return
-  for(const [channel,key] of [[ambient,'music'],[effects,'effects']])
-    channel.gain.setTargetAtTime(opts().sound&&!document.hidden?opts()[key]/100:0,musicCtx.currentTime,.036)
-}
-function tick(strong=false){
-  if(!opts().sound||!musicCtx||!opts().effects)return
-  const c=musicCtx,t=c.currentTime
-  const o=c.createOscillator(),g=c.createGain()
-  o.type='triangle';o.frequency.setValueAtTime(strong?630:860,t);o.frequency.exponentialRampToValueAtTime(94,t+.05)
-  g.gain.setValueAtTime(strong?.085:.028,t);g.gain.exponentialRampToValueAtTime(.0001,t+.06)
-  o.connect(g).connect(effects);o.start(t);o.stop(t+.065)
+  const enable=q('[data-act="music"]')
+  if(enable){
+    enable.hidden=playing
+    enable.textContent=opts().sound?'배경음 켜기':'전체 소리와 배경음 켜기'
+  }
 }
 function wave(){
   return `<span class="wave">${Array.from({length:48},(_,i)=>{
@@ -1919,14 +2054,13 @@ function wave(){
   }).join('')}</span>`
 }
 function tools(){
-  return '<div class="tools">'+ib('sound',opts().sound?'소리 끄기':'소리 켜기',opts().sound?'audio':'mute')+ib('full',document.fullscreenElement?'전체 화면 종료':'전체 화면',document.fullscreenElement?'small':'full')+'</div>'
+  return '<div class="tools">'+ib('sound',...speakerState())+ib('full',document.fullscreenElement?'전체 화면 종료':'전체 화면',document.fullscreenElement?'small':'full')+'</div>'
 }
 function apply(){
   document.body.classList.toggle('motion',opts().motion)
-  document.body.classList.toggle('quiet',!opts().sound)
   document.documentElement.style.setProperty('--scale',opts().scale)
-  updateLevels()
-  qa('.tools').forEach(t=>t.outerHTML=tools())
+  audio.levels()
+  showSound()
 }
 function stopReading(){
   clearTimeout(autoTimer)
@@ -1967,8 +2101,8 @@ function markMenu(i){
   qa('.mainmenu button').forEach((el,j)=>{el.classList.toggle('current',i===j)})
 }
 setInterval(()=>{
-  if(!q('.status time')||!opts().sound)return
-  const t=Math.floor(performance.now()/1000)
+  if(!q('.status time')||!audio.running()||!opts().music)return
+  const t=Math.floor(audio.time())
   q('.status time').textContent=[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(pad).join(':')
 },1000)
 function deskTexture(){
@@ -2315,6 +2449,7 @@ function ask(title,text,fn,label='확인'){
 }
 function guide(){
   const rows=[
+    ['소리','첫 화면을 누르면 배경음이 시작돼요. 소리를 꺼 뒀다면 환경설정에서 배경음을 켤 수 있어요.'],
     ['대화와 문자','화면을 누르거나 스페이스바, Enter로 대화를 넘겨요. 글자가 나오는 중에 누르면 남은 문장이 한 번에 보여요. 문자는 휴대폰에서 한 통씩 읽을 수 있어요.'],
     ['선택하기','답을 누르거나 번호 키로 골라요. 직전 대사가 기억나지 않으면 ‘지난 대화’를 열어 보세요. ‘선택지로’를 누르면 다음 선택까지 대화를 건너뛰어요.'],
     ['수첩','선택할 때 수첩을 열면 직접 겪은 일과 끝까지 플레이한 회차의 기억을 다시 볼 수 있어요. 같은 엔딩이어도 처음 겪은 일은 다음 회차에 남아요.'],
@@ -2401,17 +2536,27 @@ function options(){
   const toggle=(key,txt,yes='켬',no='끔')=>`<div class="option"><label>${txt}</label><button data-act="opt-${key}" class="switch" aria-pressed="${opts()[key]}">${opts()[key]?yes:no}<i></i></button></div>`
   const select=(key,txt,values)=>`<div class="option"><label for="${key}">${txt}</label><select id="${key}" data-opt="${key}">${values.map(([n,t])=>`<option value="${n}" ${n===opts()[key]?'selected':''}>${t}</option>`).join('')}</select></div>`
   const range=(key,txt)=>`<div class="option"><label for="${key}">${txt}</label><input id="${key}" type="range" data-opt="${key}" value="${opts()[key]}" min="0" max="100"><output>${opts()[key]}</output></div>`
-  openPanel('options','환경설정','SETTINGS',toggle('sound','전체 소리')+range('music','배경음')+range('effects','효과음')+select('speed','글자 표시 속도',[[0,'한 번에 표시'],[1,'느리게'],[2,'보통'],[3,'빠르게']])+select('scale','글자 크기',[[.88,'작게'],[1,'보통'],[1.18,'크게'],[1.36,'아주 크게']])+select('pace','자동 진행 속도',[[1,'느리게'],[2,'조금 느리게'],[3,'보통'],[4,'조금 빠르게'],[5,'빠르게']])+toggle('motion','화면 움직임')+
+  openPanel('options','환경설정','SETTINGS',toggle('sound','전체 소리')+range('music','배경음')+'<button data-act="music" class="enableMusic" hidden></button>'+range('effects','효과음')+select('speed','글자 표시 속도',[[0,'한 번에 표시'],[1,'느리게'],[2,'보통'],[3,'빠르게']])+select('scale','글자 크기',[[.88,'작게'],[1,'보통'],[1.18,'크게'],[1.36,'아주 크게']])+select('pace','자동 진행 속도',[[1,'느리게'],[2,'조금 느리게'],[3,'보통'],[4,'조금 빠르게'],[5,'빠르게']])+toggle('motion','화면 움직임')+
   `<p class="note">자동 진행은 긴 대사와 일러스트에서 더 오래 머물러요. 선택지와 일차 제목에서는 멈춰요.</p><div class="optBottom">${btn('reset','기본값 복원','','bordered')}${btn('back','완료','check','primary')}</div>`)
+  showSound()
 }
 function act(action){
   const [cmd,arg]=action.split('-')
-  if(cmd!=='sound'&&cmd!=='opt')sound()
-  tick(true)
+  if(cmd!=='sound'&&cmd!=='opt'&&cmd!=='music'){
+    sound()
+    tick(true)
+  }
   switch(cmd){
     case 'yes':{const f=confirmAction;confirmBox.close();f();autoAdvance();break}
     case 'back':case 'cancel':back();break
-    case 'sound':opts().sound=!opts().sound;sound();apply();commit();break
+    case 'sound':
+      opts().sound=!audio.running()||(!opts().music&&!opts().effects)
+      if(!opts().music&&!opts().effects)opts().music=defaults.music
+      sound();apply();commit();break
+    case 'music':
+      opts().sound=true
+      if(!opts().music)opts().music=defaults.music
+      sound();apply();commit();options();q('#music').focus();break
     case 'full':(document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen?document.documentElement.requestFullscreen():Promise.reject()).catch(()=>notify('이 브라우저에서는 전체 화면을 지원하지 않아요.'));break
     case 'new':if(data.auto)ask('새 게임을 시작할까요?','자동 저장이 새 기록으로 바뀝니다. 직접 저장한 슬롯과 수집한 엔딩은 유지됩니다.',()=>newRun(), '시작');else newRun();break
     case 'resume':saves(false);break
@@ -2455,17 +2600,19 @@ function act(action){
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-act]')
   if(el&&!el.disabled){act(el.dataset.act);return}
+  sound()
   if(state&&e.target.closest('.novel')&&!e.target.closest('header,.bottom')&&!modal.open&&!confirmBox.open&&state.phase!=='choice')act('next')
 })
 document.addEventListener('input',e=>{
   const key=e.target.dataset.opt
   if(!key)return
-  opts()[key]=Number(e.target.value);apply();commit()
+  opts()[key]=Number(e.target.value);sound();apply();commit()
   if(e.target.type==='range')e.target.nextElementSibling.textContent=e.target.value
   if(key==='effects')tick()
 })
-document.addEventListener('visibilitychange',()=>{updateLevels();autoAdvance(true)})
-document.addEventListener('fullscreenchange',apply)
+document.addEventListener('visibilitychange',()=>{audio.visibility();autoAdvance(true)})
+window.addEventListener('pageshow',()=>audio.visibility())
+document.addEventListener('fullscreenchange',()=>qa('.tools').forEach(t=>t.outerHTML=tools()))
 for(const el of [modal,confirmBox]){
   el.addEventListener('cancel',ev=>{ev.preventDefault();back()})
   el.addEventListener('click',ev=>{
@@ -2513,6 +2660,7 @@ document.addEventListener('keydown',event=>{
     let idx=state?selection:selected
     if(k==='ArrowUp'||k==='ArrowDown'){
       event.preventDefault()
+      sound()
       const delta=k==='ArrowDown'?1:-1
       if(idx<0&&delta<0)idx=0
       do{idx=(idx+delta+list.length)%list.length}while(list[idx].disabled)
