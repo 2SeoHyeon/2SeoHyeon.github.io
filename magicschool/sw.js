@@ -1,4 +1,4 @@
-const VERSION = 'byeoldal-v1.8.0';
+const VERSION = 'byeoldal-v1.9.0';
 const FONT_CACHE = 'byeoldal-fonts';
 const SHELL = ["./","./index.html","./manifest.webmanifest","./icons/apple-touch-icon.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png"];
 
