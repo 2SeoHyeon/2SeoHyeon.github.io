@@ -1,6 +1,6 @@
-const VERSION = 'byeoldal-v1.22';
+const VERSION = 'byeoldal-v1.23';
 const FONT_CACHE = 'byeoldal-fonts';
-const SHELL = ["./","./index.html","./manifest.webmanifest","./icons/apple-touch-icon.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png"];
+const SHELL = ["./","./index.html","./manifest.webmanifest","./icons/apple-touch-icon.png","./icons/icon-192.png","./icons/icon-512.png","./icons/icon-maskable-512.png","./icons/share.jpg"];
 
 self.addEventListener('install', (e) => {
   // 그림 한 장이 빠져 있어도 게임은 켜지게, 그림은 하나씩 담아요
