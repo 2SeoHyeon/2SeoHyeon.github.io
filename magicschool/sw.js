@@ -1,4 +1,4 @@
-const VERSION = 'byeoldal-v1.27';
+const VERSION = 'byeoldal-v1.28';
 const FONT_CACHE = 'byeoldal-fonts';
 // 그림은 따로 담아요: 판이 바뀌어도 바뀐 그림만 새로 받아요 (tools/build-play.js 가 { 파일: 내용 표시 } 로 채워요)
 const ART_CACHE = 'byeoldal-art';
